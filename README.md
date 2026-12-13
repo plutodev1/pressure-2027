@@ -11,4 +11,8 @@ It's an installable web app (PWA). Open it in Safari on iPhone → Share → **A
 - **Goals:** DevRel role, AjoBook 100 users, ChainConnect 1,000 members, with pace math
 - **Words and Review:** self-dialogues, quick lines, monthly tiles, a calendar, weekly/monthly reviews, and backup export/import
 
-Data stays on the device (localStorage). Plain HTML/CSS/JS, no build step.
+Check-in data stays on the device (localStorage). Plain HTML/CSS/JS, no build step.
+
+## Notifications
+
+Turn them on in **Review → Notifications** (on iPhone, only after Add to Home Screen). Vercel Cron calls `/api/notify` three times a day (≈6:45, 13:00 and 20:30 Lagos time). Each nudge reads a small summary of the day that the app syncs (`/api/state`), so it skips what's already done. Push keys and subscriptions live in a private Vercel Blob store.

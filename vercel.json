@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "crons": [
+    { "path": "/api/notify?slot=morning", "schedule": "45 5 * * *" },
+    { "path": "/api/notify?slot=midday", "schedule": "0 12 * * *" },
+    { "path": "/api/notify?slot=night", "schedule": "30 19 * * *" }
+  ],
+  "headers": [
+    { "source": "/sw.js", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] }
+  ]
+}

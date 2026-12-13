@@ -42,7 +42,7 @@ const DOWN_STEPS = [
   ['Rest is allowed.', "If I'm truly drained, I rest without guilt and come back tomorrow."],
 ];
 const MONTH_FOCUS = {
-  '2026-12': 'Prep mode: set up this app, pick January\'s 3 moves, write the 2026 wins.',
+  '2026-12': 'We start now: press every day to 31 Dec, send the SOW, pick January\'s 3 moves, write the 2026 wins.',
   '2027-01': 'Routine done 31 days straight. Codex onboarding. Portfolio updated. 4 applications. Arbitrum build planned.',
   '2027-02': 'Arbitrum Open House build shipped. SCF Instaward work moving. 4 applications.',
   '2027-03': 'First ChainConnect event of 2027. 4 applications. Q1 review: are all 3 goals on track?',
@@ -139,7 +139,7 @@ const defaults = () => ({
 });
 let S;
 try { S = Object.assign(defaults(), JSON.parse(localStorage.getItem(STORE) || '{}')); } catch { S = defaults(); }
-const save = () => { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch {} };
+const save = () => { try { localStorage.setItem(STORE, JSON.stringify(S)); } catch {} if (typeof syncSoon === 'function') syncSoon(); };
 function day(k = sel) {
   if (!S.days[k]) S.days[k] = blankDay();
   const d = S.days[k]; const b = blankDay();
@@ -206,10 +206,11 @@ function coach() {
   const y = peek(key(addDays(n, -1)));
   const push = (icon, t, b, act, fn) => out.push({ icon, t, b, act, fn });
 
+  if (!S.push) push('bolt', 'Turn on reminders', isStandalone() ? 'Morning, midday and night nudges that know what you have and haven\'t done today.' : 'Add this app to your Home Screen first (Share → Add to Home Screen), then open it from there.', isStandalone() ? 'Turn on' : null, 'push');
   if (n < new Date(2027, 0, 1)) {
     const left = daysBetween(n, new Date(2027, 0, 1));
     const done = PREP.filter(p => S.prep[p[0]]).length;
-    push('cal', `Prep mode · ${left} day${left === 1 ? '' : 's'} to 2027`, `${done}/${PREP.length} prep steps done. Start pressing now so 1 January is day 1 of a streak, not day 0.`, 'Open prep', 'prep');
+    push('flame', `We start now · ${left} day${left === 1 ? '' : 's'} to 2027`, `Every day from today counts. Walk into 1 January with a ${left}-day streak already burning. ${done}/${PREP.length} prep steps done.`, 'Open prep', 'prep');
   }
   if (d.feeling === 'low' && !d.lifted) push('heart', "You marked today low", 'Down is data, not destiny. Run the Down Protocol — lift the feeling, then push.', 'Start protocol', 'down');
   else if (lowStreak() >= 3 && !d.rest) push('moon', `${lowStreak()} low days in a row`, restUsedThisWeek() ? 'Rest is part of pressure. Keep today light: one small push, then recover.' : 'Rest is allowed. Take a rest day — it won\'t break your streak (1 per week).', restUsedThisWeek() ? null : 'Take rest day', 'rest');
@@ -244,6 +245,44 @@ function coach() {
   }
   if (n >= new Date(2027, 5, 30) && n < new Date(2027, 6, 7)) push('alert', '"Not in 2027" check', 'Are all 3 goals on track? Only then can a new product or the AI data arm come off the shelf.', 'See goals', 'goals');
   return out;
+}
+
+// ---------- Push notifications ----------
+const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+function uid() { if (!S.uid) { S.uid = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join(''); save(); } return S.uid; }
+function b64ToBytes(b) { const p = '='.repeat((4 - b.length % 4) % 4); const r = atob((b + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(r, c => c.charCodeAt(0)); }
+async function enablePush() {
+  if (!pushSupported()) { toast(isStandalone() ? 'This phone can\'t receive web push' : 'Add to Home Screen first, then open from there'); return; }
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') { toast('Notifications blocked — allow them in Settings'); return; }
+  try {
+    const { publicKey } = await (await fetch('api/key')).json();
+    const reg = await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) });
+    const r = await fetch('api/subscribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: uid(), subscription: sub.toJSON() }) });
+    if (!r.ok) throw new Error(r.status);
+    S.push = true; save(); syncState(); toast('Notifications on 🔥'); render();
+  } catch (e) { toast('Could not turn on notifications'); }
+}
+async function testPush(slot) {
+  const r = await fetch('api/test', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: uid(), slot }) }).catch(() => null);
+  toast(r && r.ok ? 'Sent — check your notifications' : 'Test failed — turn notifications on again');
+}
+function stateSummary() {
+  const tk = todayKey(); const d = peek(tk) || blankDay(); const y = peek(key(addDays(now(), -1)));
+  return {
+    date: tk, streak: streak(), pressed: pressed(d), dialogue: !!d.dialogue, movesDone: d.moves.filter(m => m.d).length,
+    firstMove: d.moves[0]?.t || '', nextMove: d.moves[0]?.t || y?.audit?.tomorrow || '', web3: d.web3.length > 0,
+    feeling: d.feeling, lifted: !!d.lifted, auditDone: !!d.auditDone, score: d.score, gym: !!d.gym, gymDays: S.gymDays,
+    tomorrow: d.audit.tomorrow || '', rest: !!d.rest,
+  };
+}
+let syncT;
+function syncSoon() { if (!S.push) return; clearTimeout(syncT); syncT = setTimeout(syncState, 1500); }
+function syncState() {
+  if (!S.push || !navigator.onLine) return;
+  fetch('api/state', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: uid(), state: stateSummary() }), keepalive: true }).catch(() => {});
 }
 
 // ---------- Rendering ----------
@@ -365,9 +404,9 @@ function viewStreak() {
   h += weekRow(false).replace('wkrow', 'wkrow" style="margin:18px auto 0;justify-content:center;max-width:360px');
   h += `<div class="card mt"><div class="coach"><span class="ic">${I.flame}</span><div class="b">${msg} Every day you press is a step closer to your 3 goals.</div></div></div>`;
   h += `<div class="stats3"><div><b>${s}</b><span>Current</span></div><div><b>${best}</b><span>Best</span></div><div><b>${total}</b><span>Days pressed</span></div></div>`;
-  const yr = now().getFullYear() < 2027 ? 2027 : now().getFullYear();
-  h += `<div class="h2">${yr} <small>Every square is a day</small></div><div class="card"><div class="year">`;
-  for (let d = new Date(yr, 0, 1); d.getFullYear() === yr; d = addDays(d, 1)) h += `<i class="${scoreCls(peek(key(d)))}"></i>`;
+  const start = new Date(2026, 11, 13); const end = new Date(Math.max(2027, now().getFullYear()), 11, 31);
+  h += `<div class="h2">13 Dec 2026 → ${end.getFullYear()} <small>Every square is a day</small></div><div class="card"><div class="year">`;
+  for (let d = start; d <= end; d = addDays(d, 1)) h += `<i class="${scoreCls(peek(key(d)))}"></i>`;
   h += `</div></div>`;
   return h;
 }
@@ -468,6 +507,9 @@ function viewReview() {
     <button class="btn fire" data-act="savemonthly">${M.saved ? 'Saved ✓ — update' : 'Save month'}</button>
     ${S.accountability && M.saved ? `<button class="btn" data-act="sharemonth">Share with ${esc(S.accountability)}</button>` : ''}</div>`;
   if (n < new Date(2027, 1, 1)) h += `<div class="h2">Before 1 January</div><div class="card">${PREP.map(p => `<button class="ms ${S.prep[p[0]] ? 'done' : ''}" data-ms="prep:${p[0]}"><span class="check">${I.check}</span><span>${p[1]}</span></button>`).join('')}</div>`;
+  h += `<div class="h2">Notifications <small>${S.push ? 'On' : 'Off'}</small></div><div class="card">
+    <p>${S.push ? 'Morning (~6:45), midday (~1pm) and night (~8:30pm) nudges. They skip what you\'ve already done.' : isStandalone() ? 'Get smart nudges morning, midday and night.' : 'On iPhone, notifications only work after you add this app to your Home Screen and open it from there.'}</p>
+    ${S.push ? `<div class="chips mt">${['morning', 'midday', 'night'].map(x => `<button class="chip" data-testpush="${x}">Test ${x}</button>`).join('')}</div><button class="btn ghost" data-act="push">Re-connect this phone</button>` : `<button class="btn fire" data-act="push">Turn on notifications</button>`}</div>`;
   h += `<div class="h2">Settings & backup</div><div class="card">
     <label class="label">Name</label><input class="field" data-name value="${esc(S.name)}">
     <p class="small muted mt">Your data lives on this phone only. Export a backup now and then.</p>
@@ -589,6 +631,7 @@ function act(a, el) {
     }
     case 'tab-today-night': tab = 'today'; part = 'night'; sel = tk; break;
     case 'quick': return quickSheet();
+    case 'push': enablePush(); return;
     case 'q-dialogue': closeOverlay(); return openDialogue();
     case 'q-gym': day(tk).gym = !day(tk).gym; afterChange(tk); quickSheet(); break;
     case 'q-web3': closeOverlay(); tab = 'today'; sel = tk; part = 'work'; break;
@@ -627,6 +670,7 @@ function bind() {
     if (ds.ms) { const [store, id] = ds.ms.split(':'); S[store][id] = !S[store][id]; save(); render(); return; }
     if (ds.count) { const [k, n] = ds.count.split(':'); S[k] = Math.max(0, (S[k] || 0) + +n); save(); render(); return; }
     if (ds.step) { const [k, n] = ds.step.split(':'); setMetric(k, Math.max(0, latest(S[k]) + +n)); render(); return; }
+    if (ds.testpush) { testPush(ds.testpush); return; }
     if (ds.cal) { const [y, m] = calMonth.split('-').map(Number); calMonth = monthKey(new Date(y, m - 1 + +ds.cal, 1)); render(); return; }
   };
   app.oninput = e => {
@@ -660,8 +704,11 @@ function bindOverlay() {
 }
 
 // Refresh when the app comes back to the foreground on a new day.
+if (params.get('part')) part = params.get('part');
+if (params.get('tab')) tab = params.get('tab');
+if (S.push) syncState();
 let lastKey = todayKey();
-document.addEventListener('visibilitychange', () => { if (!document.hidden && todayKey() !== lastKey) { lastKey = todayKey(); sel = lastKey; render(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { syncState(); return; } if (todayKey() !== lastKey) { lastKey = todayKey(); sel = lastKey; render(); } syncState(); });
 
 render();
 })();
